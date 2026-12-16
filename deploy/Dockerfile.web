@@ -24,3 +24,6 @@ COPY --from=build-app /build/app/dist-web /srv/app
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 
 EXPOSE 80 443
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:80/health >/dev/null || exit 1

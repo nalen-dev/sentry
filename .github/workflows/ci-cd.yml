@@ -1,0 +1,92 @@
+name: CI & Release (GHCR + Manual Deploy)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: nalen-dev
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test Rust API
+        run: cargo test --locked -p dts-api
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build Astro Site & SCADA Web
+        run: |
+          (cd site && npm ci && npm run build)
+          (cd app && npm ci && VITE_TARGET=web VITE_API_BASE=/api/v1 npm run build:web)
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./deploy/Dockerfile.api
+          push: true
+          cache-from: type=gha,scope=sentry-api
+          cache-to: type=gha,mode=max,scope=sentry-api
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/sentry-api:latest
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/sentry-api:${{ github.sha }}
+
+      - name: Build & Push Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./deploy/Dockerfile.web
+          push: true
+          cache-from: type=gha,scope=sentry-web
+          cache-to: type=gha,mode=max,scope=sentry-web
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/sentry-web:latest
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/sentry-web:${{ github.sha }}
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy prebuilt GHCR images to VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          script: |
+            set -e
+            cd ~/app/sentry
+            git pull origin main
+            docker compose -f docker-compose.prod.yml pull
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            sleep 4
+            curl -fsS http://127.0.0.1:8086/health
+            echo "Deploy sentry OK"

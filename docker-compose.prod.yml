@@ -1,0 +1,53 @@
+# Production compose for VPS (pulls prebuilt GHCR images — zero compilation on VPS)
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: sentry_db
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dts}
+      POSTGRES_USER: ${POSTGRES_USER:-dts_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-DtsSecureDbPass2026}
+      TZ: Asia/Jakarta
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dts_user} -d ${POSTGRES_DB:-dts}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    image: ghcr.io/nalen-dev/sentry-api:latest
+    container_name: sentry_api
+    restart: unless-stopped
+    mem_limit: 192m
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-dts_user}:${POSTGRES_PASSWORD:-DtsSecureDbPass2026}@db:5432/${POSTGRES_DB:-dts}
+      BIND_ADDR: 0.0.0.0:8080
+      TZ: Asia/Jakarta
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    image: ghcr.io/nalen-dev/sentry-web:latest
+    container_name: sentry_web
+    restart: unless-stopped
+    mem_limit: 96m
+    environment:
+      TZ: Asia/Jakarta
+    ports:
+      - "127.0.0.1:8086:80"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

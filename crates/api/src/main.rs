@@ -1,12 +1,14 @@
 mod auth;
 mod error;
 mod ingest;
+mod observability;
 mod public;
 
 use axum::{
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
     routing::{get, post, put},
-    Router,
+    Json, Router,
 };
 use chrono::{Duration, Utc};
 use sqlx::{postgres::PgPoolOptions, PgPool};
@@ -79,7 +81,7 @@ async fn main() {
         .allow_headers(Any);
 
     let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health_check))
         // Ingestion endpoints (Agent -> Cloud)
         .route("/api/v1/ingest/live", post(ingest::live))
         .route("/api/v1/ingest/history", post(ingest::history))
@@ -105,11 +107,28 @@ async fn main() {
         .route("/api/v1/logs/system", get(public::system_logs).post(public::write_system_log))
         .route("/api/v1/settings/all", get(public::get_all_settings))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .layer(axum::middleware::from_fn(observability::structured_logger))
         .layer(cors)
         .with_state(AppState { pool });
 
     let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    println!("dts-api listening on {addr}");
+    println!(
+        "{}",
+        serde_json::json!({"ts": Utc::now().to_rfc3339(), "level": "info", "app": "sentry-dashboard", "msg": format!("dts-api listening on {addr}")})
+    );
     axum::serve(listener, app).await.unwrap();
+}
+
+async fn health_check(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
+    match sqlx::query("SELECT 1").execute(&state.pool).await {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"status": "ok", "service": "sentry-api", "db": "ok"})),
+        ),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status": "degraded", "service": "sentry-api", "db": "down"})),
+        ),
+    }
 }
